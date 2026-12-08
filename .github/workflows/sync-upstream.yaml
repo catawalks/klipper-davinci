@@ -1,0 +1,72 @@
+# Keeps master up to date with official Klipper by merging (never rebasing)
+# Klipper3d/klipper master into it once a day.
+#
+# This file exists only in catawalks/klipper-davinci; it is not part of
+# upstream Klipper.
+#
+# Token: the built-in token can push ordinary merges, but GitHub refuses
+# to let it push changes to files under .github/workflows.  When upstream
+# changes one of its workflow files the merge needs the SYNC_TOKEN
+# repository secret (a personal access token with the "workflow" scope).
+# Without that secret the run fails with a message saying so.
+name: Sync with upstream Klipper
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository == 'catawalks/klipper-davinci'
+    runs-on: ubuntu-latest
+    env:
+      HAS_SYNC_TOKEN: ${{ secrets.SYNC_TOKEN != '' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: master
+          fetch-depth: 0
+          token: ${{ secrets.SYNC_TOKEN || github.token }}
+
+      - name: Fetch upstream
+        run: |
+          git remote add upstream https://github.com/Klipper3d/klipper.git
+          git fetch --tags upstream master
+
+      - name: Merge upstream master
+        id: merge
+        run: |
+          if git merge-base --is-ancestor upstream/master HEAD; then
+            echo "Already up to date with upstream."
+            echo "merged=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          before=$(git rev-parse HEAD)
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          up=$(git rev-parse --short=8 upstream/master)
+          if ! git merge --no-ff --no-edit \
+              -m "Merge upstream Klipper3d/klipper master ($up)" upstream/master; then
+            git merge --abort || true
+            echo "::error::Upstream master does not merge cleanly. Merge it by hand and push."
+            exit 1
+          fi
+          if [ "$HAS_SYNC_TOKEN" != "true" ] && \
+              ! git diff --quiet "$before" HEAD -- .github/workflows; then
+            echo "::error::Upstream changed files under .github/workflows. Pushing that needs the SYNC_TOKEN secret (a token with the workflow scope)."
+            exit 1
+          fi
+          echo "merged=true" >> "$GITHUB_OUTPUT"
+
+      - name: Push
+        if: steps.merge.outputs.merged == 'true'
+        run: |
+          git push origin HEAD:master
+          git push origin --tags
